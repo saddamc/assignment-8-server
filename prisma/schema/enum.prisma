@@ -27,11 +27,13 @@ enum PaymentStatus {
   REFUNDED
 }
 
-enum AdminRole {
+enum LegacyAdminRole {
   SUPER_ADMIN
   FINANCE
   MODERATOR
   SUPPORT
+
+  @@map("AdminRole")
 }
 
 enum PayoutStatus {

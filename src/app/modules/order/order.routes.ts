@@ -4,6 +4,7 @@ import auth from '../../middlewares/auth';
 import { UserRole } from '@prisma/client';
 import validateRequest from '../../middlewares/validateRequest';
 import { OrderValidation } from './order.validation';
+import requireApprovedSeller from '../../middlewares/requireApprovedSeller';
 
 const router = express.Router();
 
@@ -32,6 +33,7 @@ router.get(
 router.get(
     '/seller-orders',
     auth(UserRole.SELLER),
+    requireApprovedSeller,
     OrderController.getSellerOrders
 );
 
@@ -46,6 +48,7 @@ router.get(
 router.get(
     '/:id',
     auth(UserRole.CUSTOMER, UserRole.ADMIN, UserRole.SELLER),
+    requireApprovedSeller,
     OrderController.getOrderById
 );
 
@@ -53,6 +56,7 @@ router.get(
 router.patch(
     '/:id/status',
     auth(UserRole.ADMIN, UserRole.SELLER),
+    requireApprovedSeller,
     validateRequest(OrderValidation.updateOrderStatusValidationSchema),
     OrderController.updateOrderStatus
 );
@@ -68,6 +72,7 @@ router.patch(
 router.post(
     '/:id/shipment',
     auth(UserRole.ADMIN, UserRole.SELLER),
+    requireApprovedSeller,
     validateRequest(OrderValidation.addShipmentValidationSchema),
     OrderController.addShipment
 );

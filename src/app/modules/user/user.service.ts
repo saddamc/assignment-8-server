@@ -3,12 +3,26 @@ import { prisma } from "../../shared/prisma";
 import bcrypt from "bcryptjs";
 import { fileUploader } from "../../helper/fileUploader";
 import { IOptions, paginationHelper } from "../../helper/paginationHelper";
-import { Prisma, UserRole, UserStatus } from "@prisma/client";
+import { Prisma, UserRole, UserStatus, SellerMembershipRole, SellerMembershipStatus, StoreStatus } from "@prisma/client";
 import { userSearchableFields } from "./user.constant";
 import { IJWTPayload } from "../../types/common";
 import config from "../../../config";
 import ApiError from "../../errors/ApiError";
 import httpStatus from "http-status";
+import { jwtHelper } from "../../helper/jwtHelper";
+import { Secret } from "jsonwebtoken";
+import { PORTAL_CONFIG, generateOpaqueToken, hashToken, signPortalTokens } from "../../shared/portalAuth";
+import { getClientMeta } from "../../shared/portalAuth";
+
+const slugify = (input: string): string => {
+    return (
+        input
+            .toLowerCase()
+            .trim()
+            .replace(/[^a-z0-9]+/g, "-")
+            .replace(/(^-|-$)/g, "") || "store"
+    );
+};
 
 const createCustomer = async (req: Request) => {
 
@@ -65,8 +79,11 @@ const createSeller = async (req: Request) => {
         role: UserRole.SELLER
     }
 
+    const sessionId = generateOpaqueToken(16);
+    const meta = getClientMeta(req);
+
     const result = await prisma.$transaction(async (transactionClient) => {
-        await transactionClient.user.create({
+        const createdUser = await transactionClient.user.create({
             data: userData
         });
 
@@ -74,12 +91,78 @@ const createSeller = async (req: Request) => {
             data: req.body.seller
         });
 
+        await transactionClient.sellerProfile.upsert({
+            where: { userId: createdUser.id },
+            update: {},
+            create: {
+                userId: createdUser.id,
+                legalName: req.body.seller.name,
+                businessEmail: email,
+                phone: contactNumber,
+            },
+        });
+
+        // Create the Store + active OWNER membership so the new seller can
+        // sign in through Seller Center immediately.
+        const baseSlug = slugify(req.body.seller.storeName);
+        const slugMatch = await transactionClient.store.findUnique({ where: { slug: baseSlug } });
+        const slug = slugMatch ? `${baseSlug}-${Date.now().toString(36)}` : baseSlug;
+
+        const store = await transactionClient.store.create({
+            data: {
+                name: req.body.seller.storeName.trim(),
+                slug,
+                description: req.body.seller.storeDescription?.trim() || null,
+                status: StoreStatus.PENDING,
+                legacySellerId: createdSellerData.id,
+                legacySellerEmail: email,
+            },
+        });
+
+        await transactionClient.sellerMembership.create({
+            data: {
+                userId: createdUser.id,
+                storeId: store.id,
+                role: SellerMembershipRole.OWNER,
+                status: SellerMembershipStatus.ACTIVE,
+                permissions: ["*"],
+            },
+        });
+
+        // Issue portal tokens + a session so registration is an auto-login.
+        const { accessToken, refreshToken } = signPortalTokens("seller", {
+            portal: "seller",
+            sid: sessionId,
+            userId: createdUser.id,
+            email: email,
+            storeId: store.id,
+            membershipRole: SellerMembershipRole.OWNER,
+        });
+
+        await transactionClient.sellerSession.create({
+            data: {
+                id: sessionId,
+                userId: createdUser.id,
+                activeStoreId: store.id,
+                refreshTokenHash: hashToken(refreshToken),
+                ipAddress: meta.ipAddress,
+                userAgent: meta.userAgent,
+                expiresAt: new Date(Date.now() + PORTAL_CONFIG.seller.refreshMaxAgeMs),
+            },
+        });
+
         await transactionClient.emailVerification.delete({ where: { email } }).catch(() => {});
 
-        return createdSellerData;
+        return { createdUser, createdSellerData, store, accessToken, refreshToken };
     });
 
-    return result;
+    return {
+        seller: result.createdSellerData,
+        store: result.store,
+        sessionId,
+        accessToken: result.accessToken,
+        refreshToken: result.refreshToken
+    };
 };
 
 const createAdmin = async (req: Request) => {

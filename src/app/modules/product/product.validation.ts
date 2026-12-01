@@ -36,6 +36,7 @@ const createCategoryValidationSchema = z.object({
         slug: z.string().optional(),
         image: z.string().optional(),
         description: z.string().optional(),
+        parentId: z.string().uuid().nullable().optional(),
     })
 });
 
@@ -45,6 +46,7 @@ const updateCategoryValidationSchema = z.object({
         slug: z.string().optional(),
         image: z.string().optional(),
         description: z.string().optional(),
+        parentId: z.string().uuid().nullable().optional(),
     })
 });
 

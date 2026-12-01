@@ -6,10 +6,17 @@ import pick from "../../helper/pick";
 import { brandFilterableFields, categoryFilterableFields, productFilterableFields, sellerProductFilterableFields } from "./product.constant";
 import httpStatus from "http-status";
 import { getParamAsString } from "../../helper/getParam";
+import { fileUploader } from "../../helper/fileUploader";
 
 // ===================== CATEGORY =====================
 
 const createCategory = catchAsync(async (req: Request, res: Response) => {
+    if (req.file) {
+        const uploadResult = await fileUploader.uploadToCloudinary(req.file);
+        if (uploadResult?.secure_url) {
+            req.body.image = uploadResult.secure_url;
+        }
+    }
     const result = await ProductService.createCategory(req.body);
     sendResponse(res, { statusCode: 201, success: true, message: "Category created successfully!", data: result });
 });
@@ -40,6 +47,12 @@ const getCategoryById = catchAsync(async (req: Request, res: Response) => {
 
 const updateCategory = catchAsync(async (req: Request, res: Response) => {
     const id = getParamAsString(req.params.id, "id");
+    if (req.file) {
+        const uploadResult = await fileUploader.uploadToCloudinary(req.file);
+        if (uploadResult?.secure_url) {
+            req.body.image = uploadResult.secure_url;
+        }
+    }
     const result = await ProductService.updateCategory(id, req.body);
     sendResponse(res, { statusCode: httpStatus.OK, success: true, message: "Category updated successfully!", data: result });
 });
@@ -224,6 +237,41 @@ const getProductReviews = catchAsync(async (req: Request, res: Response) => {
     });
 });
 
+// ===================== HOMEPAGE SIGNAL RAILS =====================
+
+const getActiveFlashSales = catchAsync(async (_req: Request, res: Response) => {
+    const result = await ProductService.getActiveFlashSales();
+    sendResponse(res, {
+        statusCode: httpStatus.OK,
+        success: true,
+        message: "Active flash sales retrieved!",
+        data: result,
+    });
+});
+
+const getBestSellers = catchAsync(async (req: Request, res: Response) => {
+    const limit = Math.min(Number(req.query.limit) || 8, 20);
+    const result = await ProductService.getBestSellers(limit);
+    sendResponse(res, {
+        statusCode: httpStatus.OK,
+        success: true,
+        message: "Best sellers retrieved!",
+        data: result,
+    });
+});
+
+const toggleFeatured = catchAsync(async (req: Request, res: Response) => {
+    const id = getParamAsString(req.params.id, "id");
+    const isFeatured = req.body?.isFeatured === true;
+    const result = await ProductService.setFeatured(id, isFeatured);
+    sendResponse(res, {
+        statusCode: httpStatus.OK,
+        success: true,
+        message: "Featured status updated!",
+        data: result,
+    });
+});
+
 export const ProductController = {
     // Category
     createCategory,
@@ -253,5 +301,9 @@ export const ProductController = {
     deleteVariant,
     // Review
     createReview,
-    getProductReviews
+    getProductReviews,
+    // Homepage signal rails
+    getActiveFlashSales,
+    getBestSellers,
+    toggleFeatured
 }

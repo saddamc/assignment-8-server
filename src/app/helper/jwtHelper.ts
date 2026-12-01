@@ -1,20 +1,36 @@
 import jwt, { JwtPayload, Secret, SignOptions } from "jsonwebtoken";
 
-const generateToken = (payload: any, secret: Secret, expiresIn: string) => {
-    const token = jwt.sign(payload, secret, {
+export type PortalAudience = "cabro-customer" | "cabro-seller" | "cabro-admin";
+
+const JWT_ISSUER = "cabro-auth";
+
+const generateToken = (
+    payload: Record<string, unknown>,
+    secret: Secret,
+    expiresIn: string,
+    audience?: PortalAudience
+) => {
+    const options: SignOptions = {
         algorithm: "HS256",
-        expiresIn
-    } as SignOptions
-    );
+        expiresIn: expiresIn as SignOptions["expiresIn"],
+        ...(audience ? { audience, issuer: JWT_ISSUER } : {}),
+    };
 
-    return token;
-}
+    return jwt.sign(payload, secret, options);
+};
 
-const verifyToken = (token: string, secret: Secret) => {
-    return jwt.verify(token, secret) as JwtPayload
-}
+const verifyToken = (token: string, secret: Secret, audience?: PortalAudience) => {
+    if (audience) {
+        return jwt.verify(token, secret, {
+            audience,
+            issuer: JWT_ISSUER,
+        }) as JwtPayload;
+    }
+
+    return jwt.verify(token, secret) as JwtPayload;
+};
 
 export const jwtHelper = {
     generateToken,
-    verifyToken
-}
+    verifyToken,
+};

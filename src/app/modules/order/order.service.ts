@@ -1,4 +1,4 @@
-import { OrderStatus } from "@prisma/client";
+import { OrderStatus, Prisma } from "@prisma/client";
 import { prisma } from "../../shared/prisma";
 import ApiError from "../../errors/ApiError";
 import httpStatus from "http-status";
@@ -229,6 +229,14 @@ const createOrder = async (user: IJWTPayload, payload: ICreateOrderPayload) => {
         throw new ApiError(httpStatus.BAD_REQUEST, "Cart is empty!");
     }
 
+    const demoItem = cart.items.find(item => item.product?.isDemo);
+    if (demoItem) {
+        throw new ApiError(
+            httpStatus.BAD_REQUEST,
+            `"${demoItem.product.name}" is a demo catalog item and cannot be ordered.`
+        );
+    }
+
     // Get address details if addressId is provided
     let addressDetails = null;
     let finalShippingAddress = shippingAddress;
@@ -271,16 +279,20 @@ const createOrder = async (user: IJWTPayload, payload: ICreateOrderPayload) => {
 
     // Apply coupon if provided
     let discountAmount = 0;
+    let appliedCouponId: string | null = null;
     if (couponCode) {
         const coupon = await prisma.coupon.findFirst({
             where: { code: couponCode, isActive: true }
         });
-        if (coupon && (!coupon.expiresAt || coupon.expiresAt > new Date())) {
+        const notExpired = !coupon?.expiresAt || coupon.expiresAt > new Date();
+        const usesLeft = coupon && (coupon.maxUses === null || coupon.usedCount < coupon.maxUses);
+        if (coupon && notExpired && usesLeft) {
             if (totalAmount >= coupon.minOrderAmount) {
                 discountAmount = coupon.discountType === "PERCENTAGE"
                     ? totalAmount * (coupon.discountValue / 100)
                     : coupon.discountValue;
                 discountAmount = Math.min(discountAmount, totalAmount);
+                appliedCouponId = coupon.id;
             }
         }
     }
@@ -314,6 +326,14 @@ const createOrder = async (user: IJWTPayload, payload: ICreateOrderPayload) => {
                 paymentStatus: paymentMethod === "COD" ? "UNPAID" : "UNPAID"
             }
         });
+
+        // Record coupon usage so maxUses is enforced across orders.
+        if (appliedCouponId) {
+            await tnx.coupon.update({
+                where: { id: appliedCouponId },
+                data: { usedCount: { increment: 1 } }
+            });
+        }
 
         for (const item of cart.items) {
             const unitPrice = getFinalProductPrice(item.product, item.variant || undefined);
@@ -598,10 +618,39 @@ const getAllOrders = async (options: IOptions, filters?: any) => {
     };
 };
 
-const updateOrderStatus = async (id: string, payload: { status: OrderStatus }) => {
+// Restores stock to the SAME entity that was decremented at order/payment time
+// (variant when the item has a variantId, otherwise the product).
+const restoreStockForItems = async (
+    tnx: Prisma.TransactionClient,
+    items: { productId: string; variantId: string | null; quantity: number }[]
+) => {
+    for (const item of items) {
+        if (item.variantId) {
+            await tnx.productVariant.update({
+                where: { id: item.variantId },
+                data: { stock: { increment: item.quantity } }
+            });
+        } else {
+            await tnx.product.update({
+                where: { id: item.productId },
+                data: { stock: { increment: item.quantity } }
+            });
+        }
+    }
+};
+
+const updateOrderStatus = async (user: IJWTPayload, id: string, payload: { status: OrderStatus }) => {
     const order = await prisma.order.findUniqueOrThrow({
         where: { id }
     });
+
+    // A seller may only change the status of orders containing their own items.
+    if (user.role !== "ADMIN") {
+        const sellerItem = await prisma.orderItem.findFirst({
+            where: { orderId: id, product: { sellerEmail: user.email } }
+        });
+        if (!sellerItem) throw new ApiError(httpStatus.FORBIDDEN, "Not your order");
+    }
 
     // If cancelling, restore stock
     if (payload.status === OrderStatus.CANCELLED) {
@@ -610,15 +659,10 @@ const updateOrderStatus = async (id: string, payload: { status: OrderStatus }) =
         });
 
         await prisma.$transaction(async (tnx) => {
-            for (const item of orderItems) {
-                await tnx.product.update({
-                    where: { id: item.productId },
-                    data: {
-                        stock: {
-                            increment: item.quantity
-                        }
-                    }
-                });
+            // Only restore stock if it was actually decremented (PAID or COD).
+            const stockWasDeducted = order.paymentStatus === "PAID" || order.paymentMethod === "COD";
+            if (stockWasDeducted) {
+                await restoreStockForItems(tnx, orderItems);
             }
 
             await tnx.order.update({
@@ -665,12 +709,7 @@ const cancelOrder = async (user: IJWTPayload, id: string) => {
         // Only restore stock if it was already decremented (i.e. order was PAID / COD)
         const stockWasDeducted = order.paymentStatus === "PAID" || order.paymentMethod === "COD";
         if (stockWasDeducted) {
-            for (const item of order.items) {
-                await tnx.product.update({
-                    where: { id: item.productId },
-                    data: { stock: { increment: item.quantity } }
-                });
-            }
+            await restoreStockForItems(tnx, order.items);
         }
         await tnx.order.update({
             where: { id },

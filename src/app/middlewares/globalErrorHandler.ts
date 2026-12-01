@@ -2,6 +2,7 @@ import { Prisma } from "@prisma/client";
 import { NextFunction, Request, Response } from "express"
 import httpStatus from "http-status"
 import { JsonWebTokenError, TokenExpiredError, NotBeforeError } from "jsonwebtoken"
+import { ZodError } from "zod";
 
 const globalErrorHandler = (err: any, req: Request, res: Response, next: NextFunction) => {
     console.log(err)
@@ -62,6 +63,11 @@ const globalErrorHandler = (err: any, req: Request, res: Response, next: NextFun
         message = "Prisma client failed to initialize!",
             error = err.message,
             statusCode = httpStatus.BAD_REQUEST
+    }
+    else if (err instanceof ZodError) {
+        message = err.issues[0]?.message || "Invalid request data.";
+        error = err.issues.map((issue) => ({ path: issue.path.join("."), message: issue.message }));
+        statusCode = httpStatus.BAD_REQUEST;
     }
 
     res.status(statusCode).json({

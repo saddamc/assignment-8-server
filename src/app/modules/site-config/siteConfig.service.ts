@@ -37,6 +37,7 @@ const seedDefaults = async (adminEmail: string) => {
             type: 'json'
         },
         { key: 'contact_email', value: 'support@shophub.com', type: 'string' },
+        { key: 'usd_to_bdt_rate', value: '118', type: 'number' },
     ];
     for (const d of defaults) {
         await prisma.siteConfig.upsert({

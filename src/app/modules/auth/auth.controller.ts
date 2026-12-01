@@ -87,7 +87,9 @@ const login = catchAsync(async (req: Request, res: Response) => {
         data: {
             accessToken,
             refreshToken,
-            needPasswordChange: result.needPasswordChange
+            needPasswordChange: result.needPasswordChange,
+            user: result.user,
+            seller: result.seller
         }
     });
 });

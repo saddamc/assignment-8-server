@@ -2,6 +2,7 @@ import { prisma } from "../../shared/prisma";
 import { stripe } from "../../helper/stripe";
 import ApiError from "../../errors/ApiError";
 import httpStatus from "http-status";
+import config from "../../../config";
 import { IJWTPayload } from "../../types/common";
 import { PaymentStatus, OrderStatus } from "@prisma/client";
 import Stripe from "stripe";
@@ -239,6 +240,13 @@ const getAllPayments = async (options: IOptions) => {
 };
 
 const verifyBkashSimulation = async (user: IJWTPayload, payload: { orderId: string; paymentMethod: string; transactionId?: string }) => {
+    // This is a development-only simulation with NO gateway verification. In
+    // production it would let a customer mark their own order paid for free, so
+    // it must be disabled until a real bKash/Nagad verification is integrated.
+    if (config.node_env === "production") {
+        throw new ApiError(httpStatus.BAD_REQUEST, "This payment method is not available. Please use card checkout.");
+    }
+
     const order = await prisma.order.findUniqueOrThrow({
         where: { id: payload.orderId }
     });

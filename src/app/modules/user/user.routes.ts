@@ -76,16 +76,10 @@ router.post(
 
 router.post(
     "/create-admin",
-    (req: Request, res: Response, next: NextFunction) => {
-        // Allow creation via seed secret OR require ADMIN auth
-        const seedSecret = req.headers['x-seed-secret'];
-        const expectedSecret = process.env.SEED_SECRET || 'luxe-seed-secret-2024';
-        if (seedSecret && seedSecret === expectedSecret) {
-            return next();
-        }
-        // Otherwise require ADMIN auth
-        return auth(UserRole.ADMIN)(req, res, next);
-    },
+    // Administrator accounts are never created through a public registration
+    // path. Bootstrap uses the server-side seed script; production uses the
+    // future invitation-only Admin Console flow.
+    auth(UserRole.ADMIN),
     fileUploader.upload.single('file'),
     (req: Request, res: Response, next: NextFunction) => {
         req.body = UserValidation.createAdminValidationSchema.parse(parseBodyData(req.body))

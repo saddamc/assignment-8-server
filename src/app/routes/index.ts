@@ -17,6 +17,7 @@ import { siteConfigRoutes } from '../modules/site-config/siteConfig.routes';
 import { productApprovalRoutes } from '../modules/product-approval/productApproval.routes';
 import { adminRoutes } from '../modules/admin/admin.routes';
 import { SellerShippingRoutes } from '../modules/seller-shipping/sellerShipping.routes';
+import { portalAuthRoutes } from '../modules/portal-auth/portalAuth.routes';
 
 
 const router = express.Router();
@@ -40,6 +41,7 @@ const moduleRoutes = [
     { path: '/product-approval', route: productApprovalRoutes },
     { path: '/admin', route: adminRoutes },
     { path: '/seller-shipping', route: SellerShippingRoutes },
+    { path: '/portal', route: portalAuthRoutes },
 ];
 
 moduleRoutes.forEach(route => router.use(route.path, route.route))

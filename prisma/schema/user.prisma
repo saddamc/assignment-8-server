@@ -13,6 +13,11 @@ model User {
   customer            Customer?
   passwordResetTokens PasswordResetToken[]
   seller              Seller?
+  customerProfile     CustomerProfile?
+  sellerProfile       SellerProfile?
+  sellerMemberships   SellerMembership[]
+  customerSessions    CustomerSession[]
+  sellerSessions      SellerSession[]
 
   @@map("users")
 }
@@ -39,7 +44,7 @@ model Admin {
   createdAt     DateTime           @default(now())
   updatedAt     DateTime           @updatedAt
   bio           String?
-  adminRole     AdminRole          @default(SUPPORT)
+  adminRole     LegacyAdminRole    @default(SUPPORT)
   activityLogs  AdminActivityLog[]
   user          User               @relation(fields: [email], references: [email])
 
@@ -75,6 +80,7 @@ model Seller {
   user                 User                @relation(fields: [email], references: [email])
   withdrawalRequests   WithdrawalRequest[]
   shippingRules        SellerCategoryShipping[]
+  store                Store?
 
   @@map("sellers")
 }

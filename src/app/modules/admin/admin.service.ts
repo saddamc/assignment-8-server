@@ -3,13 +3,14 @@ import ApiError from '../../errors/ApiError';
 import httpStatus from 'http-status';
 import { IJWTPayload } from '../../types/common';
 import { IOptions, paginationHelper } from '../../helper/paginationHelper';
-import { DisputeStatus } from '@prisma/client';
+import { DisputeStatus, StoreStatus } from '@prisma/client';
 
 // ─── USER MANAGEMENT ──────────────────────────────────────────────────────────
 
 const getAllUsers = async (options: IOptions, filters: any) => {
     const { skip, page, limit } = paginationHelper.calculatePagination(options);
-    const where: any = { isDeleted: false };
+    // User has no isDeleted column - account deletion is handled per role.
+    const where: any = {};
     if (filters.role) where.role = filters.role;
     if (filters.status) where.status = filters.status;
     if (filters.search) where.OR = [{ name: { contains: filters.search, mode: 'insensitive' } }, { email: { contains: filters.search, mode: 'insensitive' } }];
@@ -46,25 +47,38 @@ const unblockUser = async (id: string) => {
 
 const getAllSellers = async (options: IOptions, filters: any) => {
     const { skip, page, limit } = paginationHelper.calculatePagination(options);
-    const where: any = { role: 'SELLER', isDeleted: false };
-    if (filters.isApproved !== undefined) where.isApproved = filters.isApproved;
+    const where: any = { isDeleted: false };
+    if (filters.isApproved !== undefined) {
+        where.isApproved = filters.isApproved === true || filters.isApproved === 'true';
+    }
 
+    // Seller is its own table (id used by approve/reject endpoints), so query
+    // it directly instead of User, which has no store or approval columns.
     const [data, total] = await prisma.$transaction([
-        prisma.user.findMany({
+        prisma.seller.findMany({
             where,
             select: {
                 id: true,
                 name: true,
                 email: true,
-                role: true,
-                status: true,
+                storeName: true,
+                storeDescription: true,
+                profilePhoto: true,
+                contactNumber: true,
+                isApproved: true,
+                autoApproveProducts: true,
+                commissionRate: true,
+                storeRating: true,
+                totalRatings: true,
+                trustScore: true,
                 createdAt: true,
+                user: { select: { status: true } },
             },
             skip,
             take: limit,
             orderBy: { createdAt: 'desc' },
         }),
-        prisma.user.count({ where }),
+        prisma.seller.count({ where }),
     ]);
 
     return { meta: { page, limit, total }, data };
@@ -88,6 +102,13 @@ const approveSeller = async (adminEmail: string, id: string) => {
     await prisma.adminActivityLog.create({
         data: { adminEmail, action: 'APPROVED_SELLER', targetType: 'Seller', targetId: id }
     });
+
+    // Keep the portal Store in sync so the seller sees APPROVED status in Seller Center.
+    await prisma.store.updateMany({
+        where: { legacySellerId: id },
+        data: { status: StoreStatus.APPROVED }
+    });
+
     return prisma.seller.update({ where: { id }, data: { isApproved: true } });
 };
 
@@ -97,6 +118,13 @@ const rejectSeller = async (adminEmail: string, id: string, reason?: string) => 
     await prisma.adminActivityLog.create({
         data: { adminEmail, action: 'REJECTED_SELLER', targetType: 'Seller', targetId: id, metadata: { reason } }
     });
+
+    // Keep the portal Store in sync so the seller sees REJECTED status in Seller Center.
+    await prisma.store.updateMany({
+        where: { legacySellerId: id },
+        data: { status: StoreStatus.REJECTED }
+    });
+
     return prisma.seller.update({ where: { id }, data: { isApproved: false } });
 };
 

@@ -5,6 +5,7 @@ import { UserRole } from '@prisma/client';
 import validateRequest from '../../middlewares/validateRequest';
 import { ProductValidation } from './product.validation';
 import { fileUploader } from '../../helper/fileUploader';
+import requireApprovedSeller from '../../middlewares/requireApprovedSeller';
 
 const router = express.Router();
 
@@ -16,6 +17,13 @@ router.get('/categories/:parentId/subcategories', ProductController.getSubcatego
 router.post(
     '/categories',
     auth(UserRole.ADMIN),
+    fileUploader.upload.single('image'),
+    (req, res, next) => {
+        if (req.body.parentId === 'null' || req.body.parentId === '') {
+            req.body.parentId = null;
+        }
+        next();
+    },
     validateRequest(ProductValidation.createCategoryValidationSchema),
     ProductController.createCategory
 );
@@ -26,6 +34,13 @@ router.get('/categories/:id', ProductController.getCategoryById);
 router.patch(
     '/categories/:id',
     auth(UserRole.ADMIN),
+    fileUploader.upload.single('image'),
+    (req, res, next) => {
+        if (req.body.parentId === 'null' || req.body.parentId === '') {
+            req.body.parentId = null;
+        }
+        next();
+    },
     validateRequest(ProductValidation.updateCategoryValidationSchema),
     ProductController.updateCategory
 );
@@ -58,12 +73,14 @@ router.delete('/brands/:id', auth(UserRole.ADMIN), ProductController.deleteBrand
 router.get(
     '/my-products',
     auth(UserRole.SELLER, UserRole.ADMIN),
+    requireApprovedSeller,
     ProductController.getSellerProducts
 );
 
 router.post(
     '/',
     auth(UserRole.SELLER, UserRole.ADMIN),
+    requireApprovedSeller,
     fileUploader.upload.array('images', 10),
     ProductController.createProduct
 );
@@ -74,23 +91,34 @@ router.get(
     ProductController.adminGetAllProducts
 );
 
+// ── Homepage signal rails ── declared before "/:id" so they are not captured as product ids.
+router.get('/flash-sales', ProductController.getActiveFlashSales);
+router.get('/best-sellers', ProductController.getBestSellers);
+
 router.get('/', ProductController.getAllProducts);
 router.get('/:id', ProductController.getProductById);
 
 router.patch(
+    '/:id/featured',
+    auth(UserRole.ADMIN),
+    ProductController.toggleFeatured
+);
+
+router.patch(
     '/:id',
     auth(UserRole.SELLER, UserRole.ADMIN),
+    requireApprovedSeller,
     fileUploader.upload.array('images', 10),
     ProductController.updateProduct
 );
 
-router.delete('/:id', auth(UserRole.SELLER, UserRole.ADMIN), ProductController.deleteProduct);
+router.delete('/:id', auth(UserRole.SELLER, UserRole.ADMIN), requireApprovedSeller, ProductController.deleteProduct);
 
 // ===================== VARIANT ROUTES =====================
 
-router.post('/:id/variants', auth(UserRole.SELLER, UserRole.ADMIN), ProductController.createVariant);
-router.patch('/:id/variants/:variantId', auth(UserRole.SELLER, UserRole.ADMIN), ProductController.updateVariant);
-router.delete('/:id/variants/:variantId', auth(UserRole.SELLER, UserRole.ADMIN), ProductController.deleteVariant);
+router.post('/:id/variants', auth(UserRole.SELLER, UserRole.ADMIN), requireApprovedSeller, ProductController.createVariant);
+router.patch('/:id/variants/:variantId', auth(UserRole.SELLER, UserRole.ADMIN), requireApprovedSeller, ProductController.updateVariant);
+router.delete('/:id/variants/:variantId', auth(UserRole.SELLER, UserRole.ADMIN), requireApprovedSeller, ProductController.deleteVariant);
 
 // ===================== REVIEW ROUTES =====================
 

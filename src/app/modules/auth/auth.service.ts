@@ -9,6 +9,7 @@ import config from "../../../config";
 import emailSender from "./emailSender";
 import crypto from "crypto";
 import { smsSender } from "../../helper/smsSender";
+import { PORTAL_CONFIG, generateOpaqueToken, hashToken, signPortalTokens } from "../../shared/portalAuth";
 
 // ─── Register ────────────────────────────────────────────────────────────────
 
@@ -19,6 +20,9 @@ const register = async (payload: {
     role?: UserRole;
     contactNumber?: string;
 }) => {
+    if (payload.role && payload.role !== UserRole.CUSTOMER) {
+        throw new ApiError(httpStatus.FORBIDDEN, "Public registration can only create customer accounts.");
+    }
     const normalizedEmail = payload.email.trim().toLowerCase();
     const normalizedPhone = payload.contactNumber?.replace(/\D/g, "");
 
@@ -39,7 +43,7 @@ const register = async (payload: {
     }
 
     const hashedPassword = await bcrypt.hash(payload.password, Number(config.salt_round));
-    const role = payload.role || UserRole.CUSTOMER;
+    const role = UserRole.CUSTOMER;
 
     const user = await prisma.$transaction(async (tnx) => {
         const createdUser = await tnx.user.create({
@@ -95,11 +99,12 @@ const register = async (payload: {
 // ─── Login ────────────────────────────────────────────────────────────────────
 
 const login = async (payload: { email: string; password: string }) => {
-    let searchEmail = payload.email;
+    const identifier = payload.email.trim();
+    let searchEmail = identifier.toLowerCase();
 
     // Check if the input is a phone number (digits only or starts with +)
-    const cleanPhone = payload.email.replace(/\D/g, "");
-    if (cleanPhone.length >= 10 && !payload.email.includes("@")) {
+    const cleanPhone = identifier.replace(/\D/g, "");
+    if (cleanPhone.length >= 10 && !identifier.includes("@")) {
         // Query customer by contact number
         const customer = await prisma.customer.findFirst({
             where: { contactNumber: { contains: cleanPhone } }
@@ -117,15 +122,19 @@ const login = async (payload: { email: string; password: string }) => {
         }
     }
 
-    const user = await prisma.user.findFirst({
-        where: {
-            email: searchEmail,
-            status: UserStatus.ACTIVE
-        }
+    const user = await prisma.user.findUnique({
+        where: { email: searchEmail }
     });
 
     if (!user) {
         throw new ApiError(httpStatus.UNAUTHORIZED, "Invalid email, phone number or password!");
+    }
+
+    if (user.status !== UserStatus.ACTIVE) {
+        throw new ApiError(
+            httpStatus.FORBIDDEN,
+            "Your account has been blocked. Please contact support."
+        );
     }
 
     const isCorrectPassword = await bcrypt.compare(payload.password, user.password);
@@ -133,22 +142,52 @@ const login = async (payload: { email: string; password: string }) => {
         throw new ApiError(httpStatus.UNAUTHORIZED, "Invalid email or password!");
     }
 
-    const accessToken = jwtHelper.generateToken(
-        { email: user.email, role: user.role },
-        config.jwt.jwt_secret as Secret,
-        config.jwt.expires_in as string || "1h"
-    );
+    if (user.role === UserRole.ADMIN) {
+        throw new ApiError(
+            httpStatus.FORBIDDEN,
+            "Administrator accounts must sign in via the Admin Console with MFA."
+        );
+    }
 
-    const refreshToken = jwtHelper.generateToken(
-        { email: user.email, role: user.role },
-        config.jwt.refresh_token_secret as Secret,
-        config.jwt.refresh_token_expires_in as string || "90d"
-    );
+    if (user.role === UserRole.SELLER) {
+        throw new ApiError(
+            httpStatus.FORBIDDEN,
+            "Seller accounts must sign in via Seller Center."
+        );
+    }
+
+    const sessionId = generateOpaqueToken(16);
+    const { accessToken, refreshToken } = signPortalTokens("customer", {
+        portal: "customer",
+        sid: sessionId,
+        userId: user.id,
+        email: user.email,
+        role: UserRole.CUSTOMER
+    });
+
+    await prisma.customerSession.create({
+        data: {
+            id: sessionId,
+            userId: user.id,
+            refreshTokenHash: hashToken(refreshToken),
+            expiresAt: new Date(Date.now() + PORTAL_CONFIG.customer.refreshMaxAgeMs)
+        }
+    });
+
+    const seller = null;
 
     return {
         accessToken,
         refreshToken,
-        needPasswordChange: user.needPasswordChange
+        needPasswordChange: user.needPasswordChange,
+        user: {
+            id: user.id,
+            name: user.name,
+            email: user.email,
+            role: user.role,
+            status: user.status
+        },
+        seller
     };
 };
 
@@ -186,7 +225,7 @@ const refreshToken = async (token: string) => {
 
 // ─── Change Password ──────────────────────────────────────────────────────────
 
-const changePassword = async (user: { email: string }, payload: {
+const changePassword = async (user: { email: string; role?: string }, payload: {
     oldPassword: string;
     newPassword: string;
 }) => {
@@ -204,11 +243,22 @@ const changePassword = async (user: { email: string }, payload: {
 
     const hashedPassword = await bcrypt.hash(payload.newPassword, Number(config.salt_round));
 
-    await prisma.user.update({
-        where: { email: userData.email },
-        data: {
-            password: hashedPassword,
-            needPasswordChange: false
+    await prisma.$transaction(async (tnx) => {
+        await tnx.user.update({
+            where: { email: userData.email },
+            data: {
+                password: hashedPassword,
+                needPasswordChange: false
+            }
+        });
+
+        // Admin Console authenticates against AdminAccount.passwordHash, so keep
+        // it in sync or the admin would be locked out after changing password.
+        if (userData.role === UserRole.ADMIN) {
+            await tnx.adminAccount.updateMany({
+                where: { email: userData.email },
+                data: { passwordHash: hashedPassword }
+            });
         }
     });
 
@@ -289,21 +339,35 @@ const forgotPassword = async (payload: { email: string }) => {
 // ─── Reset Password ───────────────────────────────────────────────────────────
 
 const resetPassword = async (token: string, payload: { id: string; password: string }) => {
+    // Verify the JWT reset token and read the identity it was issued for.
+    let decoded: { email?: string };
+    try {
+        decoded = jwtHelper.verifyToken(token, config.jwt.reset_pass_secret as Secret) as { email?: string };
+    } catch {
+        throw new ApiError(httpStatus.FORBIDDEN, "Reset token is invalid or expired!");
+    }
+
+    if (!decoded.email) {
+        throw new ApiError(httpStatus.FORBIDDEN, "Reset token is invalid or expired!");
+    }
+
+    // The account is derived from the token, never from the client-supplied id.
     const userData = await prisma.user.findFirst({
         where: {
-            id: payload.id,
+            email: decoded.email,
             status: UserStatus.ACTIVE
         }
     });
 
-    if (!userData) {
-        throw new ApiError(httpStatus.NOT_FOUND, "User not found!");
+    if (!userData || userData.id !== payload.id) {
+        throw new ApiError(httpStatus.FORBIDDEN, "Reset token is invalid or expired!");
     }
 
-    // Verify the JWT reset token
-    try {
-        jwtHelper.verifyToken(token, config.jwt.reset_pass_secret as Secret);
-    } catch {
+    // Require a live, unused reset record so a stale/replayed token cannot be used.
+    const liveToken = await prisma.passwordResetToken.findFirst({
+        where: { userId: userData.id, used: false, expiresAt: { gt: new Date() } }
+    });
+    if (!liveToken) {
         throw new ApiError(httpStatus.FORBIDDEN, "Reset token is invalid or expired!");
     }
 
@@ -311,12 +375,20 @@ const resetPassword = async (token: string, payload: { id: string; password: str
 
     await prisma.$transaction(async (tnx) => {
         await tnx.user.update({
-            where: { id: payload.id },
+            where: { id: userData.id },
             data: { password: hashedPassword, needPasswordChange: false }
         });
 
+        // Keep the Admin Console credential in sync so an admin can still sign in.
+        if (userData.role === UserRole.ADMIN) {
+            await tnx.adminAccount.updateMany({
+                where: { email: userData.email },
+                data: { passwordHash: hashedPassword }
+            });
+        }
+
         await tnx.passwordResetToken.updateMany({
-            where: { userId: payload.id, used: false },
+            where: { userId: userData.id, used: false },
             data: { used: true }
         });
     });

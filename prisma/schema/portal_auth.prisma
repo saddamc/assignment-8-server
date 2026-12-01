@@ -1,0 +1,232 @@
+enum StoreStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  SUSPENDED
+}
+
+enum SellerMembershipRole {
+  OWNER
+  MANAGER
+  STAFF
+  FINANCE
+  FULFILLMENT
+}
+
+enum SellerMembershipStatus {
+  ACTIVE
+  INVITED
+  SUSPENDED
+}
+
+enum AdminAccountStatus {
+  INVITED
+  ACTIVE
+  SUSPENDED
+}
+
+model CustomerProfile {
+  id              String   @id @default(uuid())
+  userId          String   @unique
+  displayName     String
+  phone           String?
+  isPhoneVerified Boolean  @default(false)
+  defaultAddress  String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("customer_profiles")
+}
+
+model SellerProfile {
+  id              String   @id @default(uuid())
+  userId          String   @unique
+  legalName       String
+  businessEmail   String
+  phone           String?
+  isPhoneVerified Boolean  @default(false)
+  mfaEnabled      Boolean  @default(false)
+  mfaSecret       String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("seller_profiles")
+}
+
+model Store {
+  id                String             @id @default(uuid())
+  name              String
+  slug              String             @unique
+  description       String?
+  status            StoreStatus        @default(PENDING)
+  commissionRate    Float              @default(10)
+  legacySellerId    String?            @unique
+  legacySellerEmail String?            @unique
+  isDeleted         Boolean            @default(false)
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+  seller            Seller?            @relation(fields: [legacySellerId], references: [id])
+  memberships       SellerMembership[]
+  sellerSessions    SellerSession[]
+
+  @@index([status])
+  @@index([legacySellerEmail])
+  @@map("stores")
+}
+
+model SellerMembership {
+  id              String                 @id @default(uuid())
+  userId          String
+  storeId         String
+  role            SellerMembershipRole   @default(STAFF)
+  status          SellerMembershipStatus @default(ACTIVE)
+  permissions     String[]
+  invitedByUserId String?
+  inviteTokenHash String?
+  inviteExpiresAt DateTime?
+  createdAt       DateTime               @default(now())
+  updatedAt       DateTime               @updatedAt
+  user            User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  store           Store                  @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, storeId])
+  @@index([storeId])
+  @@index([userId])
+  @@map("seller_memberships")
+}
+
+model AdminRole {
+  id          String                @id @default(uuid())
+  name        String                @unique
+  description String?
+  isSystem    Boolean               @default(true)
+  createdAt   DateTime              @default(now())
+  updatedAt   DateTime              @updatedAt
+  accounts    AdminAccount[]
+  permissions AdminRolePermission[]
+
+  @@map("admin_roles")
+}
+
+model AdminPermission {
+  id          String                @id @default(uuid())
+  key         String                @unique
+  description String?
+  module      String
+  createdAt   DateTime              @default(now())
+  roles       AdminRolePermission[]
+
+  @@map("admin_permissions")
+}
+
+model AdminRolePermission {
+  roleId       String
+  permissionId String
+  role         AdminRole       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission   AdminPermission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+  @@map("admin_role_permissions")
+}
+
+model AdminAccount {
+  id                    String             @id @default(uuid())
+  email                 String             @unique
+  name                  String
+  passwordHash          String?
+  status                AdminAccountStatus @default(INVITED)
+  roleId                String
+  mfaEnabled            Boolean            @default(true)
+  mfaSecret             String?
+  mfaEmailCodeHash      String?
+  mfaEmailCodeExpiresAt DateTime?
+  inviteTokenHash       String?            @unique
+  inviteExpiresAt       DateTime?
+  invitedById           String?
+  lastLoginAt           DateTime?
+  createdAt             DateTime           @default(now())
+  updatedAt             DateTime           @updatedAt
+  role                  AdminRole          @relation(fields: [roleId], references: [id])
+  sessions              AdminSession[]
+  auditLogs             AdminAuditLog[]
+
+  @@index([status])
+  @@map("admin_accounts")
+}
+
+model CustomerSession {
+  id               String    @id @default(uuid())
+  userId           String
+  refreshTokenHash String
+  ipAddress        String?
+  userAgent        String?
+  expiresAt        DateTime
+  revokedAt        DateTime?
+  lastActiveAt     DateTime  @default(now())
+  createdAt        DateTime  @default(now())
+  user             User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("customer_sessions")
+}
+
+model SellerSession {
+  id               String    @id @default(uuid())
+  userId           String
+  activeStoreId    String?
+  refreshTokenHash String
+  mfaVerifiedAt    DateTime?
+  ipAddress        String?
+  userAgent        String?
+  expiresAt        DateTime
+  revokedAt        DateTime?
+  lastActiveAt     DateTime  @default(now())
+  createdAt        DateTime  @default(now())
+  user             User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  activeStore      Store?    @relation(fields: [activeStoreId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([activeStoreId])
+  @@index([expiresAt])
+  @@map("seller_sessions")
+}
+
+model AdminSession {
+  id               String       @id @default(uuid())
+  adminAccountId   String
+  refreshTokenHash String
+  mfaVerifiedAt    DateTime?
+  reauthVerifiedAt DateTime?
+  ipAddress        String?
+  userAgent        String?
+  expiresAt        DateTime
+  revokedAt        DateTime?
+  lastActiveAt     DateTime     @default(now())
+  createdAt        DateTime     @default(now())
+  adminAccount     AdminAccount @relation(fields: [adminAccountId], references: [id], onDelete: Cascade)
+
+  @@index([adminAccountId])
+  @@index([expiresAt])
+  @@map("admin_sessions")
+}
+
+model AdminAuditLog {
+  id             String       @id @default(uuid())
+  adminAccountId String
+  action         String
+  targetType     String
+  targetId       String
+  metadata       Json?
+  ipAddress      String?
+  userAgent      String?
+  createdAt      DateTime     @default(now())
+  adminAccount   AdminAccount @relation(fields: [adminAccountId], references: [id], onDelete: Cascade)
+
+  @@index([adminAccountId])
+  @@index([createdAt])
+  @@index([action])
+  @@map("admin_audit_logs")
+}

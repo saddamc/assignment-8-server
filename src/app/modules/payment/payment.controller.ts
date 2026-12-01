@@ -11,6 +11,15 @@ import pick from "../../helper/pick";
 const handleStripeWebhookEvent = catchAsync(async (req: Request, res: Response) => {
     const sig = req.headers["stripe-signature"] as string;
     const webhookSecret = config.stripe.webhook_secret as string;
+    const isProduction = config.node_env === "production";
+
+    // Fail closed: a signed webhook secret is mandatory in production. Without
+    // it we must not trust an unauthenticated body (anyone could forge a
+    // checkout.session.completed and mark orders paid for free).
+    if (isProduction && !webhookSecret) {
+        console.error("⚠️ STRIPE_WEBHOOK_SECRET is not set; rejecting webhook.");
+        return res.status(400).send("Webhook Error: signature verification is not configured");
+    }
 
     let event;
     if (webhookSecret) {
@@ -21,7 +30,7 @@ const handleStripeWebhookEvent = catchAsync(async (req: Request, res: Response) 
             return res.status(400).send(`Webhook Error: ${err.message}`);
         }
     } else {
-        // Development mode: parse raw body manually
+        // Development only: parse raw body manually (no signature required).
         try {
             const rawBody = typeof req.body === 'string' ? req.body : req.body.toString();
             event = JSON.parse(rawBody);

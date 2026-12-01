@@ -1,7 +1,7 @@
 import { Prisma, ProductStatus } from "@prisma/client";
 import { prisma } from "../../shared/prisma";
 import { IOptions, paginationHelper } from "../../helper/paginationHelper";
-import { productSearchableFields, sellerProductFilterableFields } from "./product.constant";
+import { productSearchableFields, sellerProductFilterableFields, productSortableFields } from "./product.constant";
 import { fileUploader } from "../../helper/fileUploader";
 import { Request } from "express";
 import ApiError from "../../errors/ApiError";
@@ -21,7 +21,7 @@ interface ProductVariantMutationPayload {
 const generateSlug = (name: string) =>
     name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "");
 
-const createCategory = async (payload: { name: string; slug?: string; image?: string; description?: string }) => {
+const createCategory = async (payload: { name: string; slug?: string; image?: string; description?: string; parentId?: string | null }) => {
     const slug = payload.slug || generateSlug(payload.name);
     const result = await prisma.category.create({
         data: { ...payload, slug }
@@ -91,12 +91,50 @@ const getCategoryById = async (id: string) => {
     });
 };
 
-const updateCategory = async (id: string, payload: { name?: string; slug?: string; image?: string; description?: string }) => {
+const updateCategory = async (id: string, payload: { name?: string; slug?: string; image?: string; description?: string; parentId?: string | null }) => {
     const data: any = { ...payload };
     if (payload.name && !payload.slug) {
         data.slug = generateSlug(payload.name);
     }
-    return prisma.category.update({ where: { id }, data });
+
+    if (payload.parentId !== undefined) {
+        if (payload.parentId === id) {
+            throw new ApiError(httpStatus.BAD_REQUEST, "A category cannot be its own parent.");
+        }
+
+        if (payload.parentId) {
+            let currentParentId = payload.parentId;
+            while (currentParentId) {
+                const parentCat = await prisma.category.findUnique({ where: { id: currentParentId } });
+                if (!parentCat) break;
+                if (parentCat.parentId === id) {
+                    throw new ApiError(httpStatus.BAD_REQUEST, "Circular reference detected in category hierarchy.");
+                }
+                currentParentId = parentCat.parentId || '';
+            }
+        }
+    }
+
+    const result = await prisma.category.update({ where: { id }, data });
+
+    // Sync products under this category to enforce parent-child category consistency in the DB
+    if (payload.parentId !== undefined) {
+        if (payload.parentId === null) {
+            // Became root category
+            await prisma.product.updateMany({
+                where: { subCategoryId: id },
+                data: { categoryId: id, subCategoryId: null, childCategoryId: null }
+            });
+        } else {
+            // Moved to new parent
+            await prisma.product.updateMany({
+                where: { subCategoryId: id },
+                data: { categoryId: payload.parentId }
+            });
+        }
+    }
+
+    return result;
 };
 
 const deleteCategory = async (id: string) => {
@@ -175,15 +213,23 @@ const createProduct = async (user: IJWTPayload, req: Request) => {
         }
     }
 
-    // Verify categories exist only when provided
-    if (req.body.categoryId) {
-        await prisma.category.findUniqueOrThrow({ where: { id: req.body.categoryId } });
-    }
-    if (req.body.subCategoryId) {
-        await prisma.category.findUniqueOrThrow({ where: { id: req.body.subCategoryId } });
-    }
-    if (req.body.childCategoryId) {
-        await prisma.category.findUniqueOrThrow({ where: { id: req.body.childCategoryId } });
+    // Resolve dynamic category hierarchy
+    let resolvedCategoryId: string | undefined = req.body.categoryId || undefined;
+    let resolvedSubCategoryId: string | undefined = req.body.subCategoryId || undefined;
+    let resolvedChildCategoryId: string | undefined = req.body.childCategoryId || undefined;
+
+    if (resolvedChildCategoryId) {
+        const childCat = await prisma.category.findUniqueOrThrow({ where: { id: resolvedChildCategoryId } });
+        resolvedSubCategoryId = childCat.parentId || undefined;
+        if (resolvedSubCategoryId) {
+            const subCat = await prisma.category.findUniqueOrThrow({ where: { id: resolvedSubCategoryId } });
+            resolvedCategoryId = subCat.parentId || undefined;
+        }
+    } else if (resolvedSubCategoryId) {
+        const subCat = await prisma.category.findUniqueOrThrow({ where: { id: resolvedSubCategoryId } });
+        resolvedCategoryId = subCat.parentId || undefined;
+    } else if (resolvedCategoryId) {
+        await prisma.category.findUniqueOrThrow({ where: { id: resolvedCategoryId } });
     }
 
     // Auto-generate slug from name or provided slug
@@ -229,9 +275,9 @@ const createProduct = async (user: IJWTPayload, req: Request) => {
         sku,
         stock: Number(req.body.stock) || 0,
         status: (req.body.status as ProductStatus) || ProductStatus.DRAFT,
-        categoryId: req.body.categoryId || undefined,
-        subCategoryId: req.body.subCategoryId || undefined,
-        childCategoryId: req.body.childCategoryId || undefined,
+        categoryId: resolvedCategoryId,
+        subCategoryId: resolvedSubCategoryId,
+        childCategoryId: resolvedChildCategoryId,
         brandId: req.body.brandId || undefined,
         sellerEmail: user.email,
         seoTitle: req.body.seoTitle || undefined,
@@ -295,7 +341,9 @@ const createProduct = async (user: IJWTPayload, req: Request) => {
 
 const getAllProducts = async (params: any, options: IOptions, adminView = false) => {
     const { page, limit, skip, sortBy, sortOrder } = paginationHelper.calculatePagination(options);
-    const { searchTerm, categoryId, categoryIds, categorySlug, brandId, brandIds, brandSlug, sellerEmail, minPrice, maxPrice, priceRanges, minRating, inStock, ...filterData } = params;
+    const { searchTerm, categoryId, categoryIds, categorySlug, brandId, brandIds, brandSlug, sellerEmail, minPrice, maxPrice, priceRanges, minRating, inStock, sale, featured, ...filterData } = params;
+    // Guard against arbitrary client-supplied sortBy values causing Prisma 500s.
+    const safeSortBy = productSortableFields.includes(sortBy) ? sortBy : "createdAt";
 
     const categoryIdsArray = Array.isArray(categoryIds)
         ? categoryIds.flatMap((value) => String(value).split(",").filter(Boolean))
@@ -346,13 +394,30 @@ const getAllProducts = async (params: any, options: IOptions, adminView = false)
         });
     }
 
-    if (categoryIdsArray.length > 0) {
-        andConditions.push({ categoryId: { in: categoryIdsArray } });
-    } else if (categoryId) {
-        andConditions.push({ categoryId });
+    // Products keep the complete taxonomy in categoryId, subCategoryId and
+    // childCategoryId. A storefront category filter must therefore match any
+    // level, otherwise selecting a subcategory would incorrectly return zero
+    // products because its id is stored in subCategoryId rather than categoryId.
+    const selectedCategoryIds = new Set(categoryIdsArray);
+    if (categoryId) selectedCategoryIds.add(String(categoryId));
+    if (categorySlug) {
+        const category = await prisma.category.findUnique({
+            where: { slug: String(categorySlug) },
+            select: { id: true },
+        });
+        if (category) selectedCategoryIds.add(category.id);
     }
 
-    if (categorySlug) andConditions.push({ category: { slug: categorySlug } });
+    if (selectedCategoryIds.size > 0) {
+        const ids = [...selectedCategoryIds];
+        andConditions.push({
+            OR: [
+                { categoryId: { in: ids } },
+                { subCategoryId: { in: ids } },
+                { childCategoryId: { in: ids } },
+            ],
+        });
+    }
 
     if (brandIdsArray.length > 0) {
         andConditions.push({ brandId: { in: brandIdsArray } });
@@ -373,6 +438,19 @@ const getAllProducts = async (params: any, options: IOptions, adminView = false)
     }
 
     if (inStock === "true") andConditions.push({ stock: { gt: 0 } });
+
+    if (sale === "true") {
+        andConditions.push({
+            OR: [
+                { discount: { gt: 0 } },
+                { discountPrice: { not: null } }
+            ]
+        });
+    }
+
+    if (featured === "true") {
+        andConditions.push({ isFeatured: true });
+    }
 
     if (minRating) {
         // Filter by average rating: include products whose avg review rating >= minRating
@@ -400,7 +478,7 @@ const getAllProducts = async (params: any, options: IOptions, adminView = false)
         take: limit,
         where: whereConditions,
         orderBy: {
-            [sortBy]: sortOrder
+            [safeSortBy]: sortOrder
         },
         include: {
             category: true,
@@ -487,6 +565,13 @@ const getProductById = async (idOrSlug: string) => {
     if (!result) {
         throw new ApiError(httpStatus.NOT_FOUND, "Product not found");
     }
+
+    // Fire-and-forget view signal for the "Top/Trending" homepage rail.
+    // Deliberately not awaited and swallowed on failure so it never affects the
+    // product detail response.
+    prisma.product
+        .update({ where: { id: result.id }, data: { viewCount: { increment: 1 } } })
+        .catch(() => { /* signal only; ignore failures */ });
 
     return result;
 };
@@ -610,9 +695,30 @@ const updateProduct = async (id: string, user: IJWTPayload, req: Request) => {
     }
     if (hasValue(req.body.sku)) updateData.sku = toOptionalString(req.body.sku);
     if (hasValue(req.body.stock)) updateData.stock = Number(req.body.stock);
-    if (hasValue(req.body.categoryId)) (updateData as any).categoryId = toOptionalString(req.body.categoryId);
-    if (hasValue(req.body.subCategoryId)) (updateData as any).subCategoryId = toOptionalString(req.body.subCategoryId);
-    if (hasValue(req.body.childCategoryId)) (updateData as any).childCategoryId = toOptionalString(req.body.childCategoryId);
+    // Resolve dynamic category hierarchy for updates
+    if (hasValue(req.body.categoryId) || hasValue(req.body.subCategoryId) || hasValue(req.body.childCategoryId)) {
+        let resolvedCategoryId: string | null = toOptionalString(req.body.categoryId) || null;
+        let resolvedSubCategoryId: string | null = toOptionalString(req.body.subCategoryId) || null;
+        let resolvedChildCategoryId: string | null = toOptionalString(req.body.childCategoryId) || null;
+
+        if (resolvedChildCategoryId) {
+            const childCat = await prisma.category.findUniqueOrThrow({ where: { id: resolvedChildCategoryId } });
+            resolvedSubCategoryId = childCat.parentId;
+            if (resolvedSubCategoryId) {
+                const subCat = await prisma.category.findUniqueOrThrow({ where: { id: resolvedSubCategoryId } });
+                resolvedCategoryId = subCat.parentId;
+            }
+        } else if (resolvedSubCategoryId) {
+            const subCat = await prisma.category.findUniqueOrThrow({ where: { id: resolvedSubCategoryId } });
+            resolvedCategoryId = subCat.parentId;
+        } else if (resolvedCategoryId) {
+            await prisma.category.findUniqueOrThrow({ where: { id: resolvedCategoryId } });
+        }
+
+        (updateData as any).categoryId = resolvedCategoryId;
+        (updateData as any).subCategoryId = resolvedSubCategoryId;
+        (updateData as any).childCategoryId = resolvedChildCategoryId;
+    }
     if (hasValue(req.body.brandId)) (updateData as any).brandId = toOptionalString(req.body.brandId);
     if (hasValue(req.body.seoTitle)) updateData.seoTitle = toOptionalString(req.body.seoTitle);
     if (hasValue(req.body.seoDescription)) updateData.seoDescription = toOptionalString(req.body.seoDescription);
@@ -848,6 +954,65 @@ const getProductReviews = async (productId: string) => {
     return result;
 };
 
+// ===================== HOMEPAGE SIGNAL RAILS =====================
+
+// Reusable include shape for product card payloads.
+const PRODUCT_CARD_INCLUDE = {
+    category: { select: { id: true, name: true, slug: true } },
+    brand: { select: { id: true, name: true, slug: true } },
+    variants: { select: { id: true, size: true, color: true, stock: true, price: true } },
+    seller: { select: { id: true, storeName: true } },
+    reviews: { select: { rating: true } },
+} as const;
+
+// Active, in-window flash sales joined to their product. Drives the Flash Deals
+// rail with real salePrice / soldCount / quantity — no fabricated percentages.
+const getActiveFlashSales = async () => {
+    const now = new Date();
+    return prisma.flashSale.findMany({
+        where: {
+            isActive: true,
+            startTime: { lte: now },
+            endTime: { gte: now },
+            product: { isDeleted: false, isPublished: true },
+        },
+        include: { product: { include: PRODUCT_CARD_INCLUDE } },
+        orderBy: { endTime: "asc" },
+    });
+};
+
+// Best sellers ranked by real order-item quantity. Returns an empty array when
+// there are no paid orders yet — the homepage then falls back to another signal.
+const getBestSellers = async (limit = 8) => {
+    const ranked = await prisma.orderItem.groupBy({
+        by: ["productId"],
+        _sum: { quantity: true },
+        orderBy: { _sum: { quantity: "desc" } },
+        take: limit * 2,
+    });
+    const ids = ranked.map((r) => r.productId);
+    if (ids.length === 0) return [];
+
+    const products = await prisma.product.findMany({
+        where: { id: { in: ids }, isDeleted: false, isPublished: true },
+        include: PRODUCT_CARD_INCLUDE,
+    });
+    const sumById = new Map(ranked.map((r) => [r.productId, r._sum.quantity ?? 0]));
+    return products
+        .map((p) => ({ ...p, soldCount: sumById.get(p.id) ?? 0 }))
+        .sort((a, b) => (b as any).soldCount - (a as any).soldCount)
+        .slice(0, limit);
+};
+
+// Admin-only: toggle the featured flag used by the Featured Products rail.
+const setFeatured = async (id: string, isFeatured: boolean) => {
+    return prisma.product.update({
+        where: { id },
+        data: { isFeatured },
+        select: { id: true, isFeatured: true },
+    });
+};
+
 export const ProductService = {
     // Category
     createCategory,
@@ -876,5 +1041,9 @@ export const ProductService = {
     deleteVariant,
     // Review
     createReview,
-    getProductReviews
+    getProductReviews,
+    // Homepage signal rails
+    getActiveFlashSales,
+    getBestSellers,
+    setFeatured
 }

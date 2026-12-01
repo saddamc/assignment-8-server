@@ -15,6 +15,7 @@ router.post(
 // Verify Stripe checkout session (called from success page)
 router.post(
     '/verify-session/:sessionId',
+    auth(UserRole.CUSTOMER),
     PaymentController.verifyStripeSession
 );
 

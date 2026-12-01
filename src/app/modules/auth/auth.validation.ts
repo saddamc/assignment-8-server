@@ -6,7 +6,10 @@ const registerValidationSchema = z.object({
         email: z.string({ error: "Email is required" }).email("Invalid email address"),
         password: z.string({ error: "Password is required" }).min(6, "Password must be at least 6 characters"),
         confirmPassword: z.string({ error: "Confirm password is required" }),
-        role: z.enum(["CUSTOMER", "SELLER", "ADMIN"]).optional(),
+        // Public marketplace registration may only create customer identities.
+        // Seller access is granted by the seller application workflow and
+        // administrator access is invitation-only.
+        role: z.literal("CUSTOMER").optional(),
         contactNumber: z.string().optional()
     }).refine(data => data.password === data.confirmPassword, {
         message: "Passwords do not match",
